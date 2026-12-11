@@ -1,0 +1,2 @@
+# Builds the styled DMG (scripts/release/dmg-settings.py).
+dmgbuild==2.0.0

@@ -1,0 +1,52 @@
+{
+  "general": {
+    "autohide": true,
+    "autohide_delay": 10,
+    "show_on_hover": true,
+    "hover_delay": 0.3,
+    "show_on_empty_click": true,
+    "show_on_scroll": true,
+    "automatic_overflow": false,
+    "reveal_style": "in_menu_bar",
+    "new_item_section": "hidden",
+    "trigger_interval": 5
+  },
+  "hotkeys": {
+    "toggle_hidden": "ctrl+opt+cmd+b",
+    "toggle_always_hidden": "ctrl+opt+shift+cmd+b",
+    "search": "ctrl+opt+cmd+space",
+    "focus": "ctrl+opt+cmd+f",
+    "items": { "ctrl+opt+cmd+1": "com.apple.controlcenter/com.apple.menuextra.battery" }
+  },
+  "spacers": [{ "id": "gap1", "width": 16 }],
+  "groups": [
+    { "id": "dev", "name": "Developer tools", "symbol": "hammer", "members": ["com.docker.docker/Docker"] }
+  ],
+  "triggers": [
+    {
+      "name": "Show battery when low",
+      "conditions": [{ "type": "battery_below", "percent": 20 }, { "type": "on_battery" }],
+      "mode": "all",
+      "action": { "type": "show_items", "items": ["com.apple.controlcenter/com.apple.menuextra.battery"], "linger": 5 }
+    },
+    {
+      "name": "Presenting",
+      "mode": "any",
+      "conditions": [{ "type": "app_frontmost", "bundle_id": "com.apple.Keynote" }],
+      "action": { "type": "apply_profile", "name": "Minimal" }
+    },
+    {
+      "name": "VPN up",
+      "conditions": [{ "type": "script", "command": "scutil --nc list | grep -q Connected" }],
+      "action": { "type": "show_items", "items": [], "linger": 0 }
+    }
+  ],
+  "appearance": {
+    "enabled": true,
+    "fill": { "type": "gradient", "stops": [[0.0, [0.2, 0.1, 0.4, 0.55]], [1.0, [0.05, 0.3, 0.45, 0.55]]], "angle": 0 },
+    "border": [[1, 1, 1, 0.15], 1],
+    "shape": "pill",
+    "corner_radius": 8,
+    "margin": 6
+  }
+}

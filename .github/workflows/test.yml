@@ -1,0 +1,107 @@
+name: Test
+
+# Pull requests run these jobs. The release workflow calls this before it publishes.
+
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its run still in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Rust tests
+    # Stowaway is a macOS app: AppKit, Accessibility and Slint's macOS backend.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+  scripts:
+    name: Release scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: ShellCheck
+        run: shellcheck scripts/*.sh scripts/release/*.sh scripts/icon/*.sh
+
+      - name: Version helpers
+        run: |
+          set -euo pipefail
+          check() {
+            if [ "$1" != "$2" ]; then
+              echo "expected $2, got $1" >&2
+              exit 1
+            fi
+          }
+          check "$(printf 'bug\n' | scripts/release/bump-from-labels.sh)" patch
+          check "$(printf 'release:minor\n' | scripts/release/bump-from-labels.sh)" minor
+          check "$(printf 'release:none\n' | scripts/release/bump-from-labels.sh)" none
+          if printf 'release:minor\nrelease:major\n' | scripts/release/bump-from-labels.sh 2>/dev/null; then
+            echo "two release labels should fail" >&2
+            exit 1
+          fi
+          check "$(scripts/release/next-version.sh '' patch)" v0.1.0
+          check "$(scripts/release/next-version.sh v1.4.2 minor)" v1.5.0
+          check "$(scripts/release/next-version.sh v1.4.2 major)" v2.0.0
+          scripts/release/set-version.sh 9.8.7
+          check "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" 9.8.7
+          git checkout -- Cargo.toml
+
+  package:
+    name: Package
+    # The release job builds, signs and notarizes the DMG. This checks that a
+    # universal DMG still builds on a pull request, unsigned: pull requests
+    # don't get the signing secrets.
+    if: github.event_name == 'pull_request'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - uses: swatinem/rust-cache@v2
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+
+      - name: Install dmgbuild
+        run: python -m pip install -r scripts/release/requirements.txt
+
+      - name: Build universal binaries
+        run: scripts/release/build-universal.sh build/bin
+
+      - name: Package
+        env:
+          ALLOW_UNSIGNED: "1"
+        run: scripts/release/package-macos.sh build/bin dist "0.0.0-pr${{ github.event.number }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Stowaway-pr${{ github.event.number }}
+          path: dist/*.dmg
+          retention-days: 7

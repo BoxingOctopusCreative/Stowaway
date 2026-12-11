@@ -1,0 +1,262 @@
+name: Release
+
+# Every pull request merged into main is released. Its label picks the
+# version bump: release:major, release:minor or release:patch (the default
+# when there's none), or release:none to skip releasing it.
+#
+# The release is a universal DMG, signed with the Developer ID certificate
+# and notarized (the signing steps come from Grimoire's release job). Repo
+# secrets it needs, under Settings → Secrets and variables → Actions:
+#   APPLE_CERTIFICATE           base64 of the Developer ID Application .p12
+#   APPLE_CERTIFICATE_PASSWORD  that .p12's password
+#   APPLE_API_KEY               App Store Connect API key id
+#   APPLE_API_ISSUER            App Store Connect issuer id
+#   APPLE_API_KEY_CONTENTS      the API key's .p8 file contents
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+
+permissions:
+  contents: read
+
+# Releases go out one at a time, in merge order, so versions never collide.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      bump: ${{ steps.version.outputs.bump }}
+      version: ${{ steps.version.outputs.version }}
+      semver: ${{ steps.version.outputs.semver }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Choose the version bump
+        id: bump
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          INPUT_BUMP: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Releases are made from main, not $GITHUB_REF"
+            exit 1
+          fi
+          if [ "$EVENT" = workflow_dispatch ]; then
+            echo "bump=$INPUT_BUMP" >> "$GITHUB_OUTPUT"
+            echo "Manual release: $INPUT_BUMP" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # The pull request this push merged, if any.
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+            --jq '[.[] | select(.merged_at != null and .base.ref == "main")][0] // empty')
+          if [ -z "$pr" ]; then
+            echo "::notice::$GITHUB_SHA wasn't merged from a pull request; not releasing. Run this workflow by hand to release it."
+            echo "bump=none" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          number=$(jq -r .number <<<"$pr")
+          if ! bump=$(jq -r '.labels[].name' <<<"$pr" | scripts/release/bump-from-labels.sh 2>&1); then
+            echo "::error::#$number: $bump"
+            exit 1
+          fi
+          echo "bump=$bump" >> "$GITHUB_OUTPUT"
+          echo "Merged #$number, so the bump is **$bump**" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Work out the version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          BUMP: ${{ steps.bump.outputs.bump }}
+        run: |
+          set -euo pipefail
+          if [ "$BUMP" = none ]; then
+            echo "bump=none" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git fetch origin main --tags --force
+          head=$(git rev-parse HEAD)
+          latest=$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)
+          if [ -n "$latest" ]; then
+            latest_sha=$(git rev-parse "${latest}^{}")
+            if [ "$latest_sha" = "$head" ]; then
+              if ! gh release view "$latest" >/dev/null 2>&1; then
+                {
+                  echo "bump=$BUMP"
+                  echo "version=$latest"
+                  echo "semver=${latest#v}"
+                } >> "$GITHUB_OUTPUT"
+                echo "Finishing ${latest}. The tag exists and the GitHub release does not." >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+              if [ "$EVENT" != workflow_dispatch ]; then
+                echo "bump=none" >> "$GITHUB_OUTPUT"
+                echo "${latest} is already released." >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+            fi
+          fi
+
+          version=$(scripts/release/next-version.sh "$latest" "$BUMP")
+          if git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
+            echo "::error::$version is already tagged"
+            exit 1
+          fi
+          {
+            echo "bump=$BUMP"
+            echo "version=$version"
+            echo "semver=${version#v}"
+          } >> "$GITHUB_OUTPUT"
+          echo "${latest:-no previous release} to **$version**" >> "$GITHUB_STEP_SUMMARY"
+
+  test:
+    name: Test
+    needs: plan
+    if: ${{ needs.plan.result == 'success' && needs.plan.outputs.bump != 'none' }}
+    uses: ./.github/workflows/test.yml
+
+  release:
+    name: Build and publish ${{ needs.plan.outputs.version }}
+    needs: [plan, test]
+    if: ${{ needs.plan.result == 'success' && needs.plan.outputs.bump != 'none' && needs.test.result == 'success' }}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - uses: swatinem/rust-cache@v2
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+
+      - name: Install dmgbuild
+        run: python -m pip install -r scripts/release/requirements.txt
+
+      # Developer ID cert + App Store Connect API key for signing and notarization.
+      - name: Prepare Apple signing and notarization
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_CONTENTS: ${{ secrets.APPLE_API_KEY_CONTENTS }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in \
+            APPLE_CERTIFICATE \
+            APPLE_CERTIFICATE_PASSWORD \
+            APPLE_API_KEY \
+            APPLE_API_ISSUER \
+            APPLE_API_KEY_CONTENTS
+          do
+            # The secrets were created holding PLACEHOLDER; that counts as unset.
+            if [[ -z "${!name}" || "${!name}" == PLACEHOLDER ]]; then
+              missing+=("$name")
+            fi
+          done
+          if [[ ${#missing[@]} -gt 0 ]]; then
+            echo "Apple signing secrets not set yet: ${missing[*]}" >&2
+            echo "Add them under Settings → Secrets and variables → Actions." >&2
+            exit 1
+          fi
+          KEY_PATH="${RUNNER_TEMP}/AuthKey_${APPLE_API_KEY}.p8"
+          printf '%s\n' "$APPLE_API_KEY_CONTENTS" > "$KEY_PATH"
+          echo "APPLE_API_KEY_PATH=${KEY_PATH}" >> "$GITHUB_ENV"
+          echo "Wrote App Store Connect API key to ${KEY_PATH}"
+
+      - name: Set the version
+        env:
+          VERSION: ${{ needs.plan.outputs.semver }}
+        run: scripts/release/set-version.sh "$VERSION"
+
+      - name: Build universal binaries
+        # The version changed in Cargo.toml, so Cargo.lock's entries for
+        # the workspace crates change too; --locked would refuse that.
+        run: |
+          cargo update --workspace
+          scripts/release/build-universal.sh build/bin
+
+      - name: Sign, package and notarize
+        env:
+          VERSION: ${{ needs.plan.outputs.semver }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_PATH: ${{ env.APPLE_API_KEY_PATH }}
+        run: |
+          set -euo pipefail
+          scripts/release/package-macos.sh build/bin dist "$VERSION"
+          (
+            cd dist
+            shasum -a 256 Stowaway_"${VERSION}"_*.dmg > SHA256SUMS
+          )
+
+      - name: Publish the GitHub release
+        env:
+          VERSION: ${{ needs.plan.outputs.semver }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git fetch origin main --tags --force
+          if gh release view "v${VERSION}" >/dev/null 2>&1; then
+            echo "v${VERSION} is already released."
+            exit 0
+          fi
+
+          latest=$(git tag --list 'v*' --sort=-v:refname | awk -v current="v${VERSION}" '$0 != current && /^v[0-9]+\.[0-9]+\.[0-9]+$/ { print; exit }')
+          notes="${RUNNER_TEMP}/notes.md"
+          {
+            echo "Download \`Stowaway_${VERSION}_macos_universal.dmg\`, open it and drag Stowaway to Applications. It runs on Apple silicon and Intel Macs with macOS 14 or later, and is signed and notarized."
+            echo
+            echo "\`stowawayctl\`, the optional command-line tool, is inside the app. To use it from Terminal, link it into your PATH: \`ln -s /Applications/Stowaway.app/Contents/MacOS/stowawayctl /usr/local/bin/stowawayctl\`"
+            echo
+            echo "Changes:"
+            echo
+            if [ -n "$latest" ]; then
+              log_range="${latest}..HEAD"
+            else
+              log_range="HEAD"
+            fi
+            git log --pretty=format:'- %s' "$log_range" || true
+            echo
+          } > "$notes"
+
+          gh release create "v${VERSION}" \
+            --target "$GITHUB_SHA" \
+            --title "v${VERSION}" \
+            --notes-file "$notes" \
+            "dist/SHA256SUMS" \
+            dist/Stowaway_"${VERSION}"_*.dmg
