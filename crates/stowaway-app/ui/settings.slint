@@ -1,0 +1,1836 @@
+// The settings window.
+//
+// The app owns the configuration. This window only shows it and reports what
+// the user did through a handful of generic callbacks, each keyed by a short
+// name such as "general.autohide" or "cond.2.ssid".
+
+import { LineEdit, ComboBox, Slider, ScrollView, TextEdit, AboutSlint } from "std-widgets.slint";
+import { Theme, Toggle, Tick, Seg, Btn, Card, Row, Heading, PageTitle, NumField, KeyButton, Status } from "widgets.slint";
+
+export struct GeneralData {
+    tray: bool,
+    auto-tray: bool,
+    hover: bool,
+    hover-delay: string,
+    empty-click: bool,
+    scroll: bool,
+    autohide: bool,
+    autohide-delay: string,
+    new-section: int,
+    overflow: bool,
+    hide-control: bool,
+    launch-profile: int,
+    trigger-interval: string,
+}
+
+export struct Chip {
+    id: string,
+    name: string,
+    sub: string,
+    icon: image,
+    has-icon: bool,
+    glyph: string,
+    missing: bool,
+    locked: bool,
+    removable: bool,
+}
+
+export struct SpacerRow { label: string, width: string }
+
+export struct GroupRow { name: string, symbol: string, count: int }
+
+export struct Check { id: string, label: string, sub: string, checked: bool }
+
+export struct KeyRow { field: string, label: string, hint: string, pretty: string }
+
+export struct ItemKey { pretty: string, item: int }
+
+export struct NameRow { name: string, live: bool, mark: bool }
+
+export struct TriggerData {
+    exists: bool,
+    name: string,
+    enabled: bool,
+    any: bool,
+    show: bool,
+    linger: string,
+    profile: int,
+}
+
+export struct CondRow {
+    kind: int,
+    a: string,
+    b: string,
+    start: string,
+    end: string,
+    days: int,
+}
+
+export struct ProfileData {
+    exists: bool,
+    name: string,
+    summary: string,
+    pretty: string,
+    displays-on: bool,
+    displays-text: string,
+    launch: bool,
+}
+
+export struct LookData {
+    enabled: bool,
+    fill: int,
+    c1: color,
+    c1-hex: string,
+    c1-alpha: float,
+    c2: color,
+    c2-hex: string,
+    c2-alpha: float,
+    angle: float,
+    pill: bool,
+    radius: float,
+    margin: float,
+    border: bool,
+    bc: color,
+    bc-hex: string,
+    bc-alpha: float,
+    bw: string,
+    shadow: bool,
+    spacing-custom: bool,
+    spacing: float,
+}
+
+// Dragging an item between sections. Positions are in window coordinates.
+global Drag {
+    in-out property <bool> active;
+    in-out property <string> id;
+    in-out property <string> name;
+    in-out property <length> x;
+    in-out property <length> y;
+}
+
+// -- Menu Bar Items ------------------------------------------------------------
+
+component ChipView inherits Rectangle {
+    in property <Chip> chip;
+    callback dropped();
+    callback remove();
+    height: 36px;
+    border-radius: 7px;
+    background: Theme.well;
+    opacity: Drag.active && Drag.id == root.chip.id ? 0.35 : (root.chip.missing ? 0.55 : 1);
+    ta := TouchArea {
+        enabled: !root.chip.locked;
+        mouse-cursor: root.chip.locked ? MouseCursor.not-allowed : (Drag.active ? MouseCursor.grabbing : MouseCursor.grab);
+        moved => {
+            if self.pressed && !Drag.active && (Math.abs(self.mouse-x - self.pressed-x) > 4px || Math.abs(self.mouse-y - self.pressed-y) > 4px) {
+                Drag.active = true;
+                Drag.id = root.chip.id;
+                Drag.name = root.chip.name;
+            }
+            if Drag.active {
+                Drag.x = self.absolute-position.x + self.mouse-x;
+                Drag.y = self.absolute-position.y + self.mouse-y;
+            }
+        }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.up && Drag.active && Drag.id == root.chip.id {
+                root.dropped();
+                Drag.active = false;
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 6px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            if root.chip.has-icon: Image {
+                source: root.chip.icon;
+                width: 20px;
+                height: 20px;
+            }
+            if !root.chip.has-icon: Rectangle {
+                width: 20px;
+                height: 20px;
+                border-radius: 4px;
+                background: #78788033;
+                Text {
+                    text: root.chip.glyph;
+                    color: Theme.text;
+                    font-size: 12px;
+                    font-family: "Apple Symbols";
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text {
+                text: root.chip.name;
+                color: Theme.text;
+                overflow: elide;
+            }
+            Text {
+                text: root.chip.sub;
+                color: Theme.dim;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+        if root.chip.locked: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: Theme.line;
+                HorizontalLayout {
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    Text {
+                        text: "fixed";
+                        color: Theme.dim;
+                        font-size: 10px;
+                    }
+                }
+            }
+        }
+        if root.chip.removable: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                background: x-ta.has-hover ? Theme.hover : transparent;
+                Text {
+                    text: "×";
+                    color: Theme.dim;
+                    font-size: 10px;
+                }
+                x-ta := TouchArea {
+                    clicked => { root.remove(); }
+                }
+            }
+        }
+    }
+}
+
+component Column inherits Rectangle {
+    in property <string> title;
+    in property <string> hint;
+    in property <[Chip]> chips;
+    callback dropped();
+    callback remove(string);
+    callback add-spacer();
+    // Where a drop would land.
+    out property <bool> over: Drag.active
+        && Drag.x >= self.absolute-position.x && Drag.x < self.absolute-position.x + self.width
+        && Drag.y >= self.absolute-position.y && Drag.y < self.absolute-position.y + self.height;
+    out property <int> index: Math.max(0, Math.min(root.chips.length, Math.floor((Drag.y - list.absolute-position.y - 4px + 19px) / 38px)));
+    background: Theme.card;
+    border-radius: 10px;
+    border-width: 0.5px;
+    border-color: Theme.line;
+    // The three columns share the width equally.
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    VerticalLayout {
+        padding-bottom: 10px;
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-top: 10px;
+            Text {
+                text: root.title;
+                font-weight: 600;
+                color: Theme.text;
+            }
+            Text {
+                text: root.chips.length == 1 ? "1 item" : root.chips.length + " items";
+                color: Theme.dim;
+                font-size: 11.5px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-bottom: 6px;
+            Text {
+                text: root.hint;
+                color: Theme.dim;
+                font-size: 11.5px;
+                wrap: word-wrap;
+            }
+        }
+        list := Rectangle {
+            min-height: 150px;
+            vertical-stretch: 1;
+            border-radius: 8px;
+            background: root.over ? Theme.accent-soft : transparent;
+            VerticalLayout {
+                padding: 4px;
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 2px;
+                alignment: start;
+                for c in root.chips: ChipView {
+                    chip: c;
+                    dropped => { root.dropped(); }
+                    remove => { root.remove(c.id); }
+                }
+            }
+            if root.over: Rectangle {
+                x: 10px;
+                width: parent.width - 20px;
+                y: 4px + root.index * 38px - 2px;
+                height: 3px;
+                border-radius: 1.5px;
+                background: Theme.accent;
+            }
+        }
+        HorizontalLayout {
+            padding-left: 10px;
+            alignment: start;
+            Btn {
+                text: "+ Spacer";
+                clicked => { root.add-spacer(); }
+            }
+        }
+    }
+}
+
+component PickList inherits Rectangle {
+    in property <[Check]> rows;
+    in property <string> empty: "No menu bar items found yet.";
+    callback toggled(string, bool);
+    border-radius: 7px;
+    border-width: 1px;
+    border-color: Theme.line;
+    background: Theme.well;
+    VerticalLayout {
+        padding: 6px;
+        padding-left: 9px;
+        spacing: 3px;
+        for r in root.rows: HorizontalLayout {
+            spacing: 7px;
+            height: 22px;
+            VerticalLayout {
+                alignment: center;
+                Tick {
+                    on: r.checked;
+                    toggled(v) => { root.toggled(r.id, v); }
+                }
+            }
+            Text {
+                text: r.label;
+                color: Theme.text;
+                vertical-alignment: center;
+            }
+            Text {
+                text: r.sub;
+                color: Theme.dim;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+        if root.rows.length == 0: Text {
+            text: root.empty;
+            color: Theme.dim;
+        }
+    }
+}
+
+// -- Master–detail lists ---------------------------------------------------------
+
+component MasterList inherits Rectangle {
+    in property <[NameRow]> rows;
+    in property <int> selected;
+    in property <bool> dots;
+    in property <string> empty;
+    in property <string> add-tip;
+    callback select(int);
+    callback add();
+    callback remove();
+    width: 180px;
+    background: Theme.card;
+    border-radius: 10px;
+    border-width: 0.5px;
+    border-color: Theme.line;
+    VerticalLayout {
+        padding: 5px;
+        spacing: 1px;
+        alignment: start;
+        for r[i] in root.rows: Rectangle {
+            height: 28px;
+            border-radius: 6px;
+            background: i == root.selected ? Theme.accent : (ta.has-hover ? Theme.hover : transparent);
+            HorizontalLayout {
+                padding-left: 9px;
+                padding-right: 9px;
+                spacing: 8px;
+                if root.dots: VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 7px;
+                        height: 7px;
+                        border-radius: 3.5px;
+                        background: r.live ? Theme.ok : Theme.faint;
+                    }
+                }
+                Text {
+                    text: r.name;
+                    color: i == root.selected ? white : Theme.text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                if r.mark: Text {
+                    text: "✓";
+                    color: i == root.selected ? white : Theme.text;
+                    vertical-alignment: center;
+                }
+            }
+            ta := TouchArea {
+                clicked => { root.select(i); }
+            }
+        }
+        if root.rows.length == 0: Text {
+            text: root.empty;
+            color: Theme.dim;
+            horizontal-alignment: center;
+            height: 40px;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            height: 1px;
+            background: Theme.line2;
+        }
+        HorizontalLayout {
+            padding-top: 4px;
+            spacing: 4px;
+            alignment: start;
+            Btn {
+                text: "+";
+                kind: "icon";
+                clicked => { root.add(); }
+            }
+            Btn {
+                text: "−";
+                kind: "icon";
+                enabled: root.rows.length > 0;
+                clicked => { root.remove(); }
+            }
+        }
+    }
+}
+
+// A colour: swatch, hex field and opacity slider.
+component ColorField inherits HorizontalLayout {
+    in property <string> key;
+    in property <color> swatch;
+    in property <string> hex;
+    in property <float> alpha;
+    callback set-text(string, string);
+    spacing: 8px;
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 22px;
+            height: 22px;
+            border-radius: 5px;
+            border-width: 1px;
+            border-color: Theme.line;
+            background: root.swatch;
+        }
+    }
+    LineEdit {
+        width: 90px;
+        text: root.hex;
+        placeholder-text: "#rrggbb";
+        edited(t) => { root.set-text(root.key + ".hex", t); }
+    }
+    Slider {
+        width: 100px;
+        minimum: 0;
+        maximum: 100;
+        value: root.alpha;
+        changed(v) => { root.set-text(root.key + ".alpha", "" + Math.round(v)); }
+    }
+    Text {
+        text: Math.round(root.alpha) + "%";
+        color: Theme.dim;
+        vertical-alignment: center;
+        width: 36px;
+    }
+}
+
+export component SettingsWindow inherits Window {
+    title: "Stowaway Settings";
+    min-width: 760px;
+    min-height: 480px;
+    preferred-width: 880px;
+    preferred-height: 620px;
+    background: Theme.window;
+    default-font-size: 13px;
+    default-font-family: "Helvetica Neue";
+
+    in-out property <int> pane;
+    // Replaced to rebuild the page, so every field shows the current values.
+    in property <[int]> epoch: [0];
+    in property <string> version;
+
+    // Banners
+    in property <[string]> errors;
+    in property <bool> ax-ok: true;
+    in property <string> override-text;
+    in property <string> last-error;
+    in property <string> toast;
+
+    // Confirmation sheet
+    in property <string> confirm-title;
+    in property <string> confirm-text;
+    in property <string> confirm-ok;
+    in property <bool> confirm-danger;
+
+    // General
+    in property <GeneralData> g;
+    in property <[string]> launch-choices: ["None"];
+
+    // Menu Bar Items
+    in property <[Chip]> shown;
+    in property <[Chip]> hidden;
+    in property <[Chip]> always;
+    in property <string> items-status;
+    in property <[SpacerRow]> spacers;
+    in property <[GroupRow]> groups;
+    in property <int> sel-group: -1;
+    in property <[Check]> group-members;
+
+    // Hotkeys
+    in property <[KeyRow]> keys;
+    in property <[ItemKey]> item-keys;
+    in property <[string]> item-choices;
+    in property <string> recording;
+    in property <string> record-hint;
+
+    // Triggers
+    in property <[NameRow]> trig-rows;
+    in property <int> sel-trigger;
+    in property <TriggerData> trig;
+    in property <[CondRow]> conds;
+    in property <[Check]> trig-items;
+    in property <[string]> profile-names;
+    in property <[string]> app-choices;
+    in property <[string]> display-choices;
+
+    // Profiles
+    in property <[NameRow]> prof-rows;
+    in property <int> sel-profile;
+    in property <ProfileData> prof;
+    in property <[string]> prof-shown;
+    in property <[string]> prof-hidden;
+    in property <[string]> prof-always;
+
+    // Appearance
+    in property <LookData> look;
+
+    // Advanced
+    in property <string> config-path;
+
+    callback set-bool(string, bool);
+    callback set-text(string, string);
+    callback pick(string, int);
+    callback act(string);
+    callback act-at(string, int);
+    callback toggle-id(string, string, bool);
+    callback move-item(string, int, int);
+    callback record(string);
+    callback confirm(bool);
+
+    property <[string]> cond-kinds: [
+        "Battery is below", "Battery is above", "Running on battery", "Connected to power",
+        "Connected to Wi‑Fi network", "App is in front", "App is running", "A script succeeds",
+        "Time is between", "Display is connected", "Any external display is connected", "An item's icon changes",
+    ];
+    property <[string]> day-names: ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+
+    HorizontalLayout {
+        // -- Sidebar ----------------------------------------------------------
+        Rectangle {
+            width: 200px;
+            background: Theme.window;
+            VerticalLayout {
+                padding: 10px;
+                padding-top: 14px;
+                spacing: 1px;
+                alignment: start;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-bottom: 14px;
+                    spacing: 8px;
+                    Rectangle {
+                        width: 22px;
+                        height: 22px;
+                        border-radius: 6px;
+                        background: @linear-gradient(180deg, #5e5ce6 0%, #0a84ff 100%);
+                        Text {
+                            text: "«";
+                            color: white;
+                            font-weight: 700;
+                        }
+                    }
+                    VerticalLayout {
+                        Text {
+                            text: "Stowaway";
+                            font-weight: 600;
+                            font-size: 14px;
+                            color: Theme.text;
+                        }
+                        Text {
+                            text: "Version " + root.version;
+                            font-size: 11px;
+                            color: Theme.dim;
+                        }
+                    }
+                }
+                for p[i] in [
+                    { name: "General", glyph: "⚙", tint: #8e8e93 },
+                    { name: "Menu Bar Items", glyph: "☰", tint: #0a84ff },
+                    { name: "Hotkeys", glyph: "⌘", tint: #5e5ce6 },
+                    { name: "Triggers", glyph: "⚡", tint: #ff9f0a },
+                    { name: "Profiles", glyph: "◧", tint: #30d158 },
+                    { name: "Appearance", glyph: "◐", tint: #ff375f },
+                    { name: "Advanced", glyph: "⋯", tint: #636366 },
+                ]: Rectangle {
+                    height: 30px;
+                    border-radius: 7px;
+                    background: i == root.pane ? Theme.accent : (nav-ta.has-hover ? Theme.hover : transparent);
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        spacing: 9px;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 22px;
+                                height: 22px;
+                                border-radius: 6px;
+                                background: p.tint;
+                                Text {
+                                    text: p.glyph;
+                                    color: white;
+                                    font-size: 13px;
+                                    font-family: "Apple Symbols";
+                                }
+                            }
+                        }
+                        Text {
+                            text: p.name;
+                            color: i == root.pane ? white : Theme.text;
+                            vertical-alignment: center;
+                        }
+                    }
+                    nav-ta := TouchArea {
+                        clicked => {
+                            root.pane = i;
+                            root.act("pane");
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                x: parent.width - 1px;
+                width: 1px;
+                background: Theme.line;
+            }
+        }
+
+        // -- Page -------------------------------------------------------------
+        Rectangle {
+            horizontal-stretch: 1;
+            background: Theme.pane;
+            sv := ScrollView {
+                content-width: self.visible-width;
+                content-height: page.preferred-height;
+                page := VerticalLayout {
+                    width: sv.visible-width;
+                    padding: 24px;
+                    padding-top: 20px;
+                    padding-bottom: 40px;
+                    spacing: 8px;
+                    alignment: start;
+
+                    // Banners
+                    if root.errors.length > 0: Rectangle {
+                        border-radius: 9px;
+                        background: Theme.err-bg;
+                        border-width: 1px;
+                        border-color: Theme.err-line;
+                        VerticalLayout {
+                            padding: 10px;
+                            padding-left: 14px;
+                            spacing: 3px;
+                            Text {
+                                text: "These settings weren't saved:";
+                                font-weight: 600;
+                                color: Theme.text;
+                            }
+                            for e in root.errors: Text {
+                                text: "•  " + e;
+                                color: Theme.text;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                    if !root.ax-ok: Rectangle {
+                        border-radius: 9px;
+                        background: Theme.warn-bg;
+                        border-width: 1px;
+                        border-color: Theme.warn-line;
+                        HorizontalLayout {
+                            padding: 10px;
+                            padding-left: 14px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                Text {
+                                    text: "Stowaway needs Accessibility access.";
+                                    font-weight: 600;
+                                    color: Theme.text;
+                                }
+                                Text {
+                                    text: "Without it, Stowaway can't see, click or move menu bar items.";
+                                    color: Theme.text;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Btn {
+                                    text: "Open Settings…";
+                                    clicked => { root.act("open-accessibility"); }
+                                }
+                            }
+                        }
+                    }
+                    if root.override-text != "": Rectangle {
+                        border-radius: 9px;
+                        background: Theme.warn-bg;
+                        border-width: 1px;
+                        border-color: Theme.warn-line;
+                        HorizontalLayout {
+                            padding: 10px;
+                            padding-left: 14px;
+                            Text {
+                                text: root.override-text;
+                                color: Theme.text;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                    if root.last-error != "": Rectangle {
+                        border-radius: 9px;
+                        background: Theme.warn-bg;
+                        border-width: 1px;
+                        border-color: Theme.warn-line;
+                        HorizontalLayout {
+                            padding: 10px;
+                            padding-left: 14px;
+                            spacing: 12px;
+                            Text {
+                                text: root.last-error;
+                                color: Theme.text;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Btn {
+                                    text: "Dismiss";
+                                    clicked => { root.act("clear-error"); }
+                                }
+                            }
+                        }
+                    }
+
+                    for _e in root.epoch: VerticalLayout {
+                        spacing: 8px;
+
+                        // -- General --------------------------------------------------
+                        if root.pane == 0: VerticalLayout {
+                            spacing: 8px;
+                            PageTitle {
+                                title: "General";
+                                lede: "Choose how hidden menu bar items come back into view, and when they hide again.";
+                            }
+                            Heading { text: "SHOWING HIDDEN ITEMS"; }
+                            Card {
+                                Row {
+                                    first: true;
+                                    label: "Show hidden items";
+                                    hint: "Where hidden items appear when you click « or press the hotkey.";
+                                    Seg {
+                                        options: ["In the menu bar", "In a tray"];
+                                        current: root.g.tray ? 1 : 0;
+                                        picked(i) => { root.set-bool("general.tray", i == 1); }
+                                    }
+                                }
+                                Row {
+                                    label: "Use the tray when items don't fit";
+                                    hint: "Opens the floating tray instead, if revealing would run into the app's menus.";
+                                    Toggle {
+                                        on: root.g.auto-tray;
+                                        toggled(v) => { root.set-bool("general.auto-tray", v); }
+                                    }
+                                }
+                                Row {
+                                    label: "Show when hovering over empty menu bar space";
+                                    Toggle {
+                                        on: root.g.hover;
+                                        toggled(v) => { root.set-bool("general.hover", v); }
+                                    }
+                                }
+                                if root.g.hover: Row {
+                                    sub: true;
+                                    label: "Hover delay";
+                                    NumField {
+                                        value: root.g.hover-delay;
+                                        unit: "seconds";
+                                        edited(t) => { root.set-text("general.hover-delay", t); }
+                                    }
+                                }
+                                Row {
+                                    label: "Show when clicking empty menu bar space";
+                                    Toggle {
+                                        on: root.g.empty-click;
+                                        toggled(v) => { root.set-bool("general.empty-click", v); }
+                                    }
+                                }
+                                Row {
+                                    label: "Show when scrolling on the menu bar";
+                                    hint: "Scroll up to show, down to hide.";
+                                    Toggle {
+                                        on: root.g.scroll;
+                                        toggled(v) => { root.set-bool("general.scroll", v); }
+                                    }
+                                }
+                            }
+                            Heading { text: "HIDING AGAIN"; }
+                            Card {
+                                Row {
+                                    first: true;
+                                    label: "Hide items automatically";
+                                    hint: "Hiding waits while one of the items' menus is open.";
+                                    Toggle {
+                                        on: root.g.autohide;
+                                        toggled(v) => { root.set-bool("general.autohide", v); }
+                                    }
+                                }
+                                if root.g.autohide: Row {
+                                    sub: true;
+                                    label: "After";
+                                    NumField {
+                                        value: root.g.autohide-delay;
+                                        unit: "seconds";
+                                        edited(t) => { root.set-text("general.autohide-delay", t); }
+                                    }
+                                }
+                            }
+                            Heading { text: "MENU BAR"; }
+                            Card {
+                                Row {
+                                    first: true;
+                                    label: "New items go to";
+                                    hint: "Where items from newly installed apps are placed.";
+                                    ComboBox {
+                                        width: 160px;
+                                        model: ["Shown", "Hidden", "Always Hidden"];
+                                        current-index: root.g.new-section;
+                                        selected => { root.pick("general.new-section", self.current-index); }
+                                    }
+                                }
+                                Row {
+                                    label: "Make room automatically";
+                                    hint: "When shown items run into the app's menus, hide the leftmost ones until they fit. Uses the pointer to move items.";
+                                    Toggle {
+                                        on: root.g.overflow;
+                                        toggled(v) => { root.set-bool("general.overflow", v); }
+                                    }
+                                }
+                                Row {
+                                    label: "Hide the Stowaway menu bar item";
+                                    hint: "You can still reach Stowaway with hotkeys, the CLI and stowaway:// links.";
+                                    Toggle {
+                                        on: root.g.hide-control;
+                                        toggled(v) => { root.set-bool("general.hide-control", v); }
+                                    }
+                                }
+                            }
+                            Heading { text: "STARTUP"; }
+                            Card {
+                                Row {
+                                    first: true;
+                                    label: "Profile to apply at launch";
+                                    ComboBox {
+                                        width: 180px;
+                                        model: root.launch-choices;
+                                        current-index: root.g.launch-profile;
+                                        selected => { root.pick("general.launch-profile", self.current-index); }
+                                    }
+                                }
+                                Row {
+                                    label: "Check triggers every";
+                                    NumField {
+                                        value: root.g.trigger-interval;
+                                        unit: "seconds";
+                                        edited(t) => { root.set-text("general.trigger-interval", t); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // -- Menu Bar Items -------------------------------------------
+                        if root.pane == 1: VerticalLayout {
+                            spacing: 8px;
+                            PageTitle {
+                                title: "Menu Bar Items";
+                                lede: "Drag items between sections. Each list runs left to right, as the items appear in the menu bar. Stowaway moves the real items to match, briefly using the pointer to do so.";
+                            }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                c0 := Column {
+                                    title: "Shown";
+                                    hint: "Always visible.";
+                                    chips: root.shown;
+                                    dropped => { drop(); }
+                                    remove(id) => { root.toggle-id("item.remove", id, true); }
+                                    add-spacer => { root.act-at("spacer.add", 0); }
+                                }
+                                c1 := Column {
+                                    title: "Hidden";
+                                    hint: "Shown when you click « or use the hotkey.";
+                                    chips: root.hidden;
+                                    dropped => { drop(); }
+                                    remove(id) => { root.toggle-id("item.remove", id, true); }
+                                    add-spacer => { root.act-at("spacer.add", 1); }
+                                }
+                                c2 := Column {
+                                    title: "Always Hidden";
+                                    hint: "Shown with ⌥-click, Show All, search or a trigger.";
+                                    chips: root.always;
+                                    dropped => { drop(); }
+                                    remove(id) => { root.toggle-id("item.remove", id, true); }
+                                    add-spacer => { root.act-at("spacer.add", 2); }
+                                }
+                                function drop() {
+                                    if c0.over {
+                                        root.move-item(Drag.id, 0, c0.index);
+                                    } else if c1.over {
+                                        root.move-item(Drag.id, 1, c1.index);
+                                    } else if c2.over {
+                                        root.move-item(Drag.id, 2, c2.index);
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                padding-top: 4px;
+                                Text {
+                                    text: root.items-status;
+                                    color: Theme.dim;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                Btn {
+                                    text: "Refresh";
+                                    clicked => { root.act("refresh"); }
+                                }
+                                Btn {
+                                    text: "Arrange Menu Bar Now";
+                                    clicked => { root.act("arrange"); }
+                                }
+                            }
+                            if root.spacers.length > 0: Heading { text: "SPACERS"; }
+                            if root.spacers.length > 0: Card {
+                                for s[i] in root.spacers: Row {
+                                    first: i == 0;
+                                    LineEdit {
+                                        width: 240px;
+                                        text: s.label;
+                                        placeholder-text: "Label (optional)";
+                                        edited(t) => { root.set-text("spacer." + i + ".label", t); }
+                                    }
+                                    NumField {
+                                        value: s.width;
+                                        unit: "pt";
+                                        edited(t) => { root.set-text("spacer." + i + ".width", t); }
+                                    }
+                                    Btn {
+                                        text: "Remove";
+                                        kind: "danger";
+                                        clicked => { root.act-at("spacer.remove", i); }
+                                    }
+                                }
+                            }
+                            Heading { text: "ITEM GROUPS"; }
+                            Text {
+                                text: "A group is one menu bar item that shows a set of hidden items when you click it.";
+                                color: Theme.dim;
+                                wrap: word-wrap;
+                            }
+                            Card {
+                                for gr[i] in root.groups: VerticalLayout {
+                                    Row {
+                                        first: i == 0;
+                                        LineEdit {
+                                            width: 200px;
+                                            text: gr.name;
+                                            placeholder-text: "Group name";
+                                            edited(t) => { root.set-text("group." + i + ".name", t); }
+                                        }
+                                        LineEdit {
+                                            width: 160px;
+                                            text: gr.symbol;
+                                            placeholder-text: "SF Symbol name";
+                                            edited(t) => { root.set-text("group." + i + ".symbol", t); }
+                                        }
+                                        Btn {
+                                            text: i == root.sel-group ? "Done" : (gr.count == 1 ? "1 item…" : gr.count + " items…");
+                                            clicked => { root.act-at("group.select", i == root.sel-group ? -1 : i); }
+                                        }
+                                        Btn {
+                                            text: "Remove";
+                                            kind: "danger";
+                                            clicked => { root.act-at("group.remove", i); }
+                                        }
+                                    }
+                                    if i == root.sel-group: HorizontalLayout {
+                                        padding: 14px;
+                                        padding-top: 0;
+                                        PickList {
+                                            rows: root.group-members;
+                                            toggled(id, v) => { root.toggle-id("group.member", id, v); }
+                                        }
+                                    }
+                                }
+                                if root.groups.length == 0: Row {
+                                    first: true;
+                                    dim-label: true;
+                                    label: "No groups yet.";
+                                }
+                                Row {
+                                    first: root.groups.length == 0 && false;
+                                    Btn {
+                                        text: "+ New Group";
+                                        clicked => { root.act("group.add"); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // -- Hotkeys --------------------------------------------------
+                        if root.pane == 2: VerticalLayout {
+                            spacing: 8px;
+                            PageTitle {
+                                title: "Hotkeys";
+                                lede: "Click a shortcut, then type the new keys. Press Delete to clear it, or Escape to cancel.";
+                            }
+                            Heading { text: "MENU BAR"; }
+                            Card {
+                                for k[i] in root.keys: Row {
+                                    first: i == 0;
+                                    label: k.label;
+                                    hint: k.hint;
+                                    KeyButton {
+                                        pretty: k.pretty;
+                                        recording: root.recording == k.field;
+                                        hint: root.record-hint;
+                                        record => { root.record(k.field); }
+                                        clear => { root.act-at("key.clear." + k.field, 0); }
+                                    }
+                                }
+                            }
+                            Heading { text: "SHOW AND CLICK AN ITEM"; }
+                            Card {
+                                for k[i] in root.item-keys: Row {
+                                    first: i == 0;
+                                    ComboBox {
+                                        horizontal-stretch: 1;
+                                        model: root.item-choices;
+                                        current-index: k.item;
+                                        selected => { root.pick("itemkey." + i, self.current-index); }
+                                    }
+                                    KeyButton {
+                                        pretty: k.pretty;
+                                        recording: root.recording == "item:" + i;
+                                        hint: root.record-hint;
+                                        record => { root.record("item:" + i); }
+                                        clear => { root.act-at("itemkey.remove", i); }
+                                    }
+                                }
+                                if root.item-keys.length == 0: Row {
+                                    first: true;
+                                    dim-label: true;
+                                    label: "Add a shortcut that shows an item and clicks it, even if it's hidden.";
+                                }
+                                Row {
+                                    Btn {
+                                        text: "+ Add Item Shortcut";
+                                        enabled: root.item-choices.length > 0;
+                                        clicked => { root.act("itemkey.add"); }
+                                    }
+                                }
+                            }
+                            Text {
+                                text: "Profile shortcuts are set on the Profiles page.";
+                                color: Theme.dim;
+                            }
+                        }
+
+                        // -- Triggers -------------------------------------------------
+                        if root.pane == 3: VerticalLayout {
+                            spacing: 8px;
+                            PageTitle {
+                                title: "Triggers";
+                                lede: "Show items, or switch profiles, automatically when something changes. Imported triggers start switched off so you can check them first.";
+                            }
+                            HorizontalLayout {
+                                spacing: 14px;
+                                VerticalLayout {
+                                    alignment: start;
+                                    MasterList {
+                                        rows: root.trig-rows;
+                                        selected: root.sel-trigger;
+                                        dots: true;
+                                        empty: "No triggers";
+                                        select(i) => { root.act-at("trigger.select", i); }
+                                        add => { root.act("trigger.add"); }
+                                        remove => { root.act("trigger.remove"); }
+                                    }
+                                }
+                                if !root.trig.exists: Card {
+                                    horizontal-stretch: 1;
+                                    Row {
+                                        first: true;
+                                        dim-label: true;
+                                        label: "Add a trigger with +.";
+                                    }
+                                }
+                                if root.trig.exists: VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 8px;
+                                    Card {
+                                        Row {
+                                            first: true;
+                                            label: "Name";
+                                            LineEdit {
+                                                width: 240px;
+                                                text: root.trig.name;
+                                                edited(t) => { root.set-text("trigger.name", t); }
+                                            }
+                                        }
+                                        Row {
+                                            label: "On";
+                                            Toggle {
+                                                on: root.trig.enabled;
+                                                toggled(v) => { root.set-bool("trigger.enabled", v); }
+                                            }
+                                        }
+                                    }
+                                    Heading { text: "WHEN"; }
+                                    Card {
+                                        if root.conds.length > 1: Row {
+                                            first: true;
+                                            label: "Match";
+                                            Seg {
+                                                options: ["All conditions", "Any condition"];
+                                                current: root.trig.any ? 1 : 0;
+                                                picked(i) => { root.set-bool("trigger.any", i == 1); }
+                                            }
+                                        }
+                                        for c[i] in root.conds: Row {
+                                            first: i == 0 && root.conds.length <= 1;
+                                            VerticalLayout {
+                                                spacing: 6px;
+                                                HorizontalLayout {
+                                                    spacing: 8px;
+                                                    alignment: start;
+                                                    ComboBox {
+                                                        width: 190px;
+                                                        model: root.cond-kinds;
+                                                        current-index: c.kind;
+                                                        selected => { root.pick("cond." + i + ".kind", self.current-index); }
+                                                    }
+                                                    if c.kind <= 1: NumField {
+                                                        value: c.a;
+                                                        unit: "%";
+                                                        edited(t) => { root.set-text("cond." + i + ".a", t); }
+                                                    }
+                                                    if c.kind == 4 || c.kind == 9 || c.kind == 11: LineEdit {
+                                                        width: 170px;
+                                                        text: c.a;
+                                                        placeholder-text: c.kind == 4 ? "Network name" : (c.kind == 9 ? "Display name" : "Item ID");
+                                                        edited(t) => { root.set-text("cond." + i + ".a", t); }
+                                                    }
+                                                    if c.kind == 5 || c.kind == 6: LineEdit {
+                                                        width: 170px;
+                                                        text: c.a;
+                                                        placeholder-text: "com.example.app";
+                                                        edited(t) => { root.set-text("cond." + i + ".a", t); }
+                                                    }
+                                                    if c.kind == 8: LineEdit {
+                                                        width: 64px;
+                                                        text: c.start;
+                                                        placeholder-text: "09:00";
+                                                        edited(t) => { root.set-text("cond." + i + ".start", t); }
+                                                    }
+                                                    if c.kind == 8: Text {
+                                                        text: "and";
+                                                        color: Theme.text;
+                                                        vertical-alignment: center;
+                                                    }
+                                                    if c.kind == 8: LineEdit {
+                                                        width: 64px;
+                                                        text: c.end;
+                                                        placeholder-text: "17:00";
+                                                        edited(t) => { root.set-text("cond." + i + ".end", t); }
+                                                    }
+                                                }
+                                                if c.kind == 5 || c.kind == 6: HorizontalLayout {
+                                                    alignment: start;
+                                                    ComboBox {
+                                                        width: 190px;
+                                                        model: root.app-choices;
+                                                        current-index: 0;
+                                                        selected => { root.pick("cond." + i + ".app", self.current-index); }
+                                                    }
+                                                }
+                                                if c.kind == 9: HorizontalLayout {
+                                                    alignment: start;
+                                                    ComboBox {
+                                                        width: 190px;
+                                                        model: root.display-choices;
+                                                        current-index: 0;
+                                                        selected => { root.pick("cond." + i + ".display", self.current-index); }
+                                                    }
+                                                }
+                                                if c.kind == 4: Text {
+                                                    text: "macOS only reveals the network name to apps with Location access.";
+                                                    color: Theme.dim;
+                                                    font-size: 11.5px;
+                                                }
+                                                if c.kind == 7: TextEdit {
+                                                    height: 52px;
+                                                    text: c.a;
+                                                    edited(t) => { root.set-text("cond." + i + ".a", t); }
+                                                }
+                                                if c.kind == 7: HorizontalLayout {
+                                                    spacing: 8px;
+                                                    alignment: start;
+                                                    Text {
+                                                        text: "Holds when it exits successfully, or when its output contains";
+                                                        color: Theme.text;
+                                                        vertical-alignment: center;
+                                                    }
+                                                    LineEdit {
+                                                        width: 140px;
+                                                        text: c.b;
+                                                        placeholder-text: "(optional)";
+                                                        edited(t) => { root.set-text("cond." + i + ".b", t); }
+                                                    }
+                                                }
+                                                if c.kind == 8: HorizontalLayout {
+                                                    spacing: 3px;
+                                                    alignment: start;
+                                                    for d[j] in root.day-names: Rectangle {
+                                                        property <bool> on: Math.mod(Math.floor(c.days / Math.pow(2, j)), 2) == 1;
+                                                        width: 30px;
+                                                        height: 22px;
+                                                        border-radius: 6px;
+                                                        background: self.on ? Theme.accent : transparent;
+                                                        border-width: 1px;
+                                                        border-color: self.on ? Theme.accent : Theme.line;
+                                                        Text {
+                                                            text: d;
+                                                            font-size: 11px;
+                                                            color: parent.on ? white : Theme.text;
+                                                        }
+                                                        TouchArea {
+                                                            clicked => { root.set-bool("cond." + i + ".day." + j, !parent.on); }
+                                                        }
+                                                    }
+                                                    Text {
+                                                        text: c.days == 0 ? "  every day" : "";
+                                                        color: Theme.dim;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+                                            VerticalLayout {
+                                                alignment: start;
+                                                Btn {
+                                                    text: "−";
+                                                    kind: "icon";
+                                                    clicked => { root.act-at("cond.remove", i); }
+                                                }
+                                            }
+                                        }
+                                        Row {
+                                            first: root.conds.length == 0;
+                                            Btn {
+                                                text: "+ Add Condition";
+                                                clicked => { root.act("cond.add"); }
+                                            }
+                                        }
+                                    }
+                                    Heading { text: "THEN"; }
+                                    Card {
+                                        Row {
+                                            first: true;
+                                            label: "Action";
+                                            Seg {
+                                                options: ["Show items", "Apply a profile"];
+                                                current: root.trig.show ? 0 : 1;
+                                                picked(i) => { root.set-bool("trigger.show", i == 0); }
+                                            }
+                                        }
+                                        if root.trig.show: HorizontalLayout {
+                                            padding: 14px;
+                                            padding-top: 4px;
+                                            PickList {
+                                                rows: root.trig-items;
+                                                toggled(id, v) => { root.toggle-id("trigger.item", id, v); }
+                                            }
+                                        }
+                                        if root.trig.show: Row {
+                                            label: "Keep showing afterwards for";
+                                            NumField {
+                                                value: root.trig.linger;
+                                                unit: "seconds";
+                                                edited(t) => { root.set-text("trigger.linger", t); }
+                                            }
+                                        }
+                                        if !root.trig.show: Row {
+                                            label: "Profile";
+                                            hint: "Applied while the trigger holds; the previous profile comes back afterwards.";
+                                            if root.profile-names.length > 0: ComboBox {
+                                                width: 180px;
+                                                model: root.profile-names;
+                                                current-index: root.trig.profile;
+                                                selected => { root.pick("trigger.profile", self.current-index); }
+                                            }
+                                            if root.profile-names.length == 0: Text {
+                                                text: "Create a profile first.";
+                                                color: Theme.dim;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // -- Profiles -------------------------------------------------
+                        if root.pane == 4: VerticalLayout {
+                            spacing: 8px;
+                            PageTitle {
+                                title: "Profiles";
+                                lede: "A profile is a saved arrangement of your menu bar. Switch between them from the menu, with a hotkey, with a trigger, or automatically when your displays change.";
+                            }
+                            HorizontalLayout {
+                                spacing: 14px;
+                                VerticalLayout {
+                                    alignment: start;
+                                    MasterList {
+                                        rows: root.prof-rows;
+                                        selected: root.sel-profile;
+                                        empty: "No profiles";
+                                        select(i) => { root.act-at("profile.select", i); }
+                                        add => { root.act("profile.add"); }
+                                        remove => { root.act("profile.remove"); }
+                                    }
+                                }
+                                if !root.prof.exists: Card {
+                                    horizontal-stretch: 1;
+                                    Row {
+                                        first: true;
+                                        dim-label: true;
+                                        label: "Arrange your menu bar the way you like it, then click + to save it as a profile.";
+                                    }
+                                }
+                                if root.prof.exists: VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 8px;
+                                    Card {
+                                        Row {
+                                            first: true;
+                                            label: "Name";
+                                            LineEdit {
+                                                width: 220px;
+                                                text: root.prof.name;
+                                                accepted(t) => { root.set-text("profile.name", t); }
+                                                edited(t) => { root.set-text("profile.name-draft", t); }
+                                            }
+                                        }
+                                        Row {
+                                            label: "Layout";
+                                            hint: root.prof.summary;
+                                            Btn {
+                                                text: "Update from Current";
+                                                clicked => { root.act("profile.update"); }
+                                            }
+                                            Btn {
+                                                text: "Apply";
+                                                kind: "primary";
+                                                clicked => { root.act("profile.apply"); }
+                                            }
+                                        }
+                                        Row {
+                                            label: "Shortcut";
+                                            KeyButton {
+                                                pretty: root.prof.pretty;
+                                                recording: root.recording == "profile";
+                                                hint: root.record-hint;
+                                                record => { root.record("profile"); }
+                                                clear => { root.act-at("key.clear.profile", 0); }
+                                            }
+                                        }
+                                        Row {
+                                            label: "Use automatically with these displays";
+                                            hint: root.prof.displays-text;
+                                            Toggle {
+                                                on: root.prof.displays-on;
+                                                toggled(v) => { root.set-bool("profile.displays", v); }
+                                            }
+                                        }
+                                        Row {
+                                            label: "Apply at launch";
+                                            Toggle {
+                                                on: root.prof.launch;
+                                                toggled(v) => { root.set-bool("profile.launch", v); }
+                                            }
+                                        }
+                                    }
+                                    Heading { text: "WHAT'S IN IT"; }
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        for col in [
+                                            { title: "Shown", names: root.prof-shown },
+                                            { title: "Hidden", names: root.prof-hidden },
+                                            { title: "Always Hidden", names: root.prof-always },
+                                        ]: Rectangle {
+                                            background: Theme.card;
+                                            border-radius: 10px;
+                                            border-width: 0.5px;
+                                            border-color: Theme.line;
+                                            VerticalLayout {
+                                                padding: 10px;
+                                                spacing: 4px;
+                                                alignment: start;
+                                                Text {
+                                                    text: col.title + "  ·  " + col.names.length;
+                                                    font-weight: 600;
+                                                    color: Theme.text;
+                                                }
+                                                for n in col.names: Text {
+                                                    text: n;
+                                                    color: Theme.text;
+                                                    overflow: elide;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // -- Appearance -----------------------------------------------
+                        if root.pane == 5: VerticalLayout {
+                            spacing: 8px;
+                            PageTitle {
+                                title: "Appearance";
+                                lede: "Tint the menu bar with a colour or gradient, add a border, or turn it into a floating pill. Styling is switched off while macOS hides the menu bar automatically.";
+                            }
+                            // Preview
+                            Rectangle {
+                                height: 56px;
+                                border-radius: 10px;
+                                clip: true;
+                                background: @linear-gradient(135deg, #5b7fd6 0%, #b06ab3 55%, #e8a76b 100%);
+                                bar := Rectangle {
+                                    property <bool> pill: root.look.enabled && root.look.pill;
+                                    x: self.pill ? root.look.margin * 1px : 0;
+                                    y: self.pill ? 2px : 0;
+                                    width: parent.width - 2 * self.x;
+                                    height: self.pill ? 20px : 24px;
+                                    border-radius: self.pill ? root.look.radius * 1px : 0;
+                                    background: !root.look.enabled || root.look.fill == 0 ? transparent : (root.look.fill == 1 ? root.look.c1 : @linear-gradient(90deg + root.look.angle * 1deg, root.look.c1 0%, root.look.c2 100%));
+                                    border-width: root.look.enabled && root.look.border ? root.look.bw.to-float() * 1px : 0;
+                                    border-color: root.look.bc;
+                                    drop-shadow-blur: root.look.enabled && root.look.shadow ? 4px : 0;
+                                    drop-shadow-offset-y: 1px;
+                                    drop-shadow-color: #00000059;
+                                    HorizontalLayout {
+                                        padding-right: 12px;
+                                        spacing: 12px;
+                                        alignment: end;
+                                        Text {
+                                            text: "Tue 9:41";
+                                            color: white;
+                                            font-size: 12px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                            Card {
+                                Row {
+                                    first: true;
+                                    label: "Style the menu bar";
+                                    Toggle {
+                                        on: root.look.enabled;
+                                        toggled(v) => { root.set-bool("look.enabled", v); }
+                                    }
+                                }
+                            }
+                            if root.look.enabled: Heading { text: "FILL"; }
+                            if root.look.enabled: Card {
+                                Row {
+                                    first: true;
+                                    label: "Fill";
+                                    Seg {
+                                        options: ["None", "Colour", "Gradient"];
+                                        current: root.look.fill;
+                                        picked(i) => { root.pick("look.fill", i); }
+                                    }
+                                }
+                                if root.look.fill >= 1: Row {
+                                    label: root.look.fill == 1 ? "Colour" : "Start";
+                                    ColorField {
+                                        key: "look.c1";
+                                        swatch: root.look.c1;
+                                        hex: root.look.c1-hex;
+                                        alpha: root.look.c1-alpha;
+                                        set-text(k, v) => { root.set-text(k, v); }
+                                    }
+                                }
+                                if root.look.fill == 2: Row {
+                                    label: "End";
+                                    ColorField {
+                                        key: "look.c2";
+                                        swatch: root.look.c2;
+                                        hex: root.look.c2-hex;
+                                        alpha: root.look.c2-alpha;
+                                        set-text(k, v) => { root.set-text(k, v); }
+                                    }
+                                }
+                                if root.look.fill == 2: Row {
+                                    label: "Angle";
+                                    Slider {
+                                        width: 180px;
+                                        minimum: -180;
+                                        maximum: 180;
+                                        value: root.look.angle;
+                                        changed(v) => { root.set-text("look.angle", "" + Math.round(v)); }
+                                    }
+                                    Text {
+                                        text: Math.round(root.look.angle) + "°";
+                                        color: Theme.dim;
+                                        width: 40px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            if root.look.enabled: Heading { text: "SHAPE"; }
+                            if root.look.enabled: Card {
+                                Row {
+                                    first: true;
+                                    label: "Shape";
+                                    Seg {
+                                        options: ["Full width", "Pill"];
+                                        current: root.look.pill ? 1 : 0;
+                                        picked(i) => { root.set-bool("look.pill", i == 1); }
+                                    }
+                                }
+                                if root.look.pill: Row {
+                                    label: "Corner radius";
+                                    Slider {
+                                        width: 180px;
+                                        minimum: 0;
+                                        maximum: 12;
+                                        value: root.look.radius;
+                                        changed(v) => { root.set-text("look.radius", "" + Math.round(v)); }
+                                    }
+                                    Text {
+                                        text: Math.round(root.look.radius) + " pt";
+                                        color: Theme.dim;
+                                        width: 40px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                if root.look.pill: Row {
+                                    label: "Inset from the screen edges";
+                                    Slider {
+                                        width: 180px;
+                                        minimum: 0;
+                                        maximum: 40;
+                                        value: root.look.margin;
+                                        changed(v) => { root.set-text("look.margin", "" + Math.round(v)); }
+                                    }
+                                    Text {
+                                        text: Math.round(root.look.margin) + " pt";
+                                        color: Theme.dim;
+                                        width: 40px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                Row {
+                                    label: "Border";
+                                    Toggle {
+                                        on: root.look.border;
+                                        toggled(v) => { root.set-bool("look.border", v); }
+                                    }
+                                }
+                                if root.look.border: Row {
+                                    sub: true;
+                                    label: "Colour";
+                                    ColorField {
+                                        key: "look.bc";
+                                        swatch: root.look.bc;
+                                        hex: root.look.bc-hex;
+                                        alpha: root.look.bc-alpha;
+                                        set-text(k, v) => { root.set-text(k, v); }
+                                    }
+                                }
+                                if root.look.border: Row {
+                                    sub: true;
+                                    label: "Width";
+                                    NumField {
+                                        value: root.look.bw;
+                                        unit: "pt";
+                                        edited(t) => { root.set-text("look.bw", t); }
+                                    }
+                                }
+                                Row {
+                                    label: "Shadow";
+                                    Toggle {
+                                        on: root.look.shadow;
+                                        toggled(v) => { root.set-bool("look.shadow", v); }
+                                    }
+                                }
+                            }
+                            Heading { text: "ITEM SPACING"; }
+                            Card {
+                                Row {
+                                    first: true;
+                                    label: "Space between menu bar items";
+                                    hint: "Applies to every app. Log out and back in for it to take full effect.";
+                                    Seg {
+                                        options: ["Default", "Custom"];
+                                        current: root.look.spacing-custom ? 1 : 0;
+                                        picked(i) => { root.set-bool("look.spacing-custom", i == 1); }
+                                    }
+                                }
+                                if root.look.spacing-custom: Row {
+                                    sub: true;
+                                    label: "Spacing";
+                                    Slider {
+                                        width: 180px;
+                                        minimum: 0;
+                                        maximum: 16;
+                                        value: root.look.spacing;
+                                        changed(v) => { root.set-text("look.spacing", "" + Math.round(v)); }
+                                    }
+                                    Text {
+                                        text: Math.round(root.look.spacing) + " pt";
+                                        color: Theme.dim;
+                                        width: 40px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        // -- Advanced -------------------------------------------------
+                        if root.pane == 6: VerticalLayout {
+                            spacing: 8px;
+                            PageTitle { title: "Advanced"; }
+                            Heading { text: "PERMISSIONS"; }
+                            Card {
+                                Row {
+                                    first: true;
+                                    label: "Accessibility";
+                                    hint: root.ax-ok ? "Granted. Stowaway can see, click and move menu bar items." : "Not granted. Needed to see, click and move menu bar items.";
+                                    Status {
+                                        good: root.ax-ok;
+                                        text: root.ax-ok ? "On" : "Off";
+                                    }
+                                    Btn {
+                                        text: "Open Settings…";
+                                        clicked => { root.act("open-accessibility"); }
+                                    }
+                                }
+                            }
+                            Heading { text: "BACKUP"; }
+                            Card {
+                                Row {
+                                    first: true;
+                                    label: "Export settings";
+                                    hint: "Everything: layout, profiles, triggers, hotkeys and appearance.";
+                                    Btn {
+                                        text: "Export…";
+                                        clicked => { root.act("export"); }
+                                    }
+                                }
+                                Row {
+                                    label: "Import settings";
+                                    hint: "Adds the profiles and triggers from an exported file. Imported triggers start switched off.";
+                                    Btn {
+                                        text: "Import…";
+                                        clicked => { root.act("import"); }
+                                    }
+                                }
+                            }
+                            Heading { text: "TROUBLESHOOTING"; }
+                            Card {
+                                Row {
+                                    first: true;
+                                    label: "Settings file";
+                                    hint: root.config-path;
+                                    Btn {
+                                        text: "Show in Finder";
+                                        clicked => { root.act("reveal-config"); }
+                                    }
+                                }
+                                Row {
+                                    label: "Log";
+                                    hint: "Moves, errors and trigger activity.";
+                                    Btn {
+                                        text: "Open Log";
+                                        clicked => { root.act("open-log"); }
+                                    }
+                                }
+                                Row {
+                                    label: "Reset all settings";
+                                    hint: "Layout, profiles, triggers, hotkeys and appearance go back to their defaults. Export first if you might want them back.";
+                                    Btn {
+                                        text: "Reset…";
+                                        kind: "danger";
+                                        clicked => { root.act("reset"); }
+                                    }
+                                }
+                            }
+                            Heading { text: "ABOUT"; }
+                            Card {
+                                Row {
+                                    first: true;
+                                    label: "Stowaway " + root.version;
+                                    hint: "The settings window, tray, search and tint are drawn with Slint.";
+                                }
+                                HorizontalLayout {
+                                    padding: 10px;
+                                    alignment: start;
+                                    AboutSlint { max-width: 260px; }
+                                }
+                            }
+                            Heading { text: "AUTOMATION"; }
+                            Card {
+                                Row {
+                                    first: true;
+                                    label: "Command line";
+                                    hint: "Run stowawayctl help for every command.";
+                                }
+                                Row {
+                                    label: "Links";
+                                    hint: "stowaway://toggle,  stowaway://show?item=ID&click=right,  stowaway://profile?name=Work";
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // The item being dragged, under the pointer.
+    if Drag.active: Rectangle {
+        x: Drag.x + 10px;
+        y: Drag.y - 12px;
+        height: 24px;
+        width: ghost.preferred-width + 20px;
+        border-radius: 6px;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.accent;
+        drop-shadow-blur: 8px;
+        drop-shadow-color: #00000040;
+        ghost := Text {
+            text: Drag.name;
+            color: Theme.text;
+        }
+    }
+
+    // A short message at the bottom.
+    if root.toast != "": Rectangle {
+        y: parent.height - 50px;
+        x: (parent.width - self.width) / 2;
+        height: 30px;
+        width: toast-text.preferred-width + 28px;
+        border-radius: 8px;
+        background: #28282aeb;
+        toast-text := Text {
+            text: root.toast;
+            color: white;
+            font-size: 12px;
+        }
+    }
+
+    // Confirmation sheet.
+    if root.confirm-title != "": Rectangle {
+        background: #00000040;
+        TouchArea { }
+        Rectangle {
+            width: 380px;
+            height: sheet.preferred-height;
+            border-radius: 12px;
+            background: Theme.card;
+            drop-shadow-blur: 30px;
+            drop-shadow-color: #0000004d;
+            sheet := VerticalLayout {
+                padding: 20px;
+                padding-bottom: 14px;
+                spacing: 8px;
+                Text {
+                    text: root.confirm-title;
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+                if root.confirm-text != "": Text {
+                    text: root.confirm-text;
+                    color: Theme.dim;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    padding-top: 6px;
+                    spacing: 8px;
+                    alignment: end;
+                    Btn {
+                        text: "Cancel";
+                        clicked => { root.confirm(false); }
+                    }
+                    Btn {
+                        text: root.confirm-ok;
+                        kind: root.confirm-danger ? "danger" : "primary";
+                        clicked => { root.confirm(true); }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,27 @@
+[package]
+name = "stowaway-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "Stowaway"
+path = "src/main.rs"
+
+[build-dependencies]
+slint-build = "=1.19.1"
+
+[dependencies]
+stowaway-core = { path = "../stowaway-core" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-quartz-core = "0.3"
+block2 = "0.6"
+slint = { version = "=1.19.1", features = ["unstable-winit-030"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
